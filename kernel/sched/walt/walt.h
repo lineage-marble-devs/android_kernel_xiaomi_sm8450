@@ -300,6 +300,7 @@ extern unsigned int sched_lib_mask_force;
 #define WALT_CPUFREQ_EARLY_DET		(1U << 4)
 #define WALT_CPUFREQ_BOOST_UPDATE	(1U << 5)
 #define WALT_CPUFREQ_UCLAMP		(1U << 6)
+#define WALT_CPUFREQ_FRAME_LIMIT	(1U << 7)
 
 
 #define NO_BOOST 0

@@ -75,6 +75,20 @@ DEFINE_PER_CPU(struct waltgov_callback *, waltgov_cb_data);
 static DEFINE_PER_CPU(struct waltgov_cpu, waltgov_cpu);
 static DEFINE_PER_CPU(struct waltgov_tunables *, cached_tunables);
 
+/*
+ * Bounds set by walt_set_frame_freq_limits(). They clamp the governor's final
+ * request only, so policy->max, cluster capacity and with it task placement
+ * stay as they are.
+ */
+struct waltgov_frame_limits {
+	unsigned int		min;
+	unsigned int		max;
+};
+
+static DEFINE_PER_CPU(struct waltgov_frame_limits, waltgov_frame_limits) = {
+	.max = UINT_MAX,
+};
+
 /************************ Governor internals ***********************/
 
 static bool waltgov_should_update_freq(struct waltgov_policy *wg_policy, u64 time)
@@ -222,6 +236,7 @@ static unsigned int get_next_freq(struct waltgov_policy *wg_policy,
 				  struct waltgov_cpu *wg_cpu, u64 time)
 {
 	struct cpufreq_policy *policy = wg_policy->policy;
+	struct waltgov_frame_limits *fl = &per_cpu(waltgov_frame_limits, policy->cpu);
 	unsigned int freq, raw_freq, final_freq;
 
 	raw_freq = walt_map_util_freq(util, wg_policy, max, wg_cpu->cpu);
@@ -233,6 +248,8 @@ static unsigned int get_next_freq(struct waltgov_policy *wg_policy,
 		else if (raw_freq <= wg_policy->tunables->adaptive_high_freq)
 			freq = wg_policy->tunables->adaptive_high_freq;
 	}
+
+	freq = min(max(freq, READ_ONCE(fl->min)), READ_ONCE(fl->max));
 
 	trace_waltgov_next_freq(policy->cpu, util, max, raw_freq, freq, policy->min, policy->max,
 				wg_policy->cached_raw_freq, wg_policy->need_freq_update);
@@ -387,7 +404,8 @@ static void waltgov_update_freq(struct waltgov_callback *cb, u64 time,
 				wg_cpu->walt_load.pl,
 				wg_cpu->walt_load.rtgb_active, flags);
 
-	if (waltgov_should_update_freq(wg_policy, time) &&
+	if ((waltgov_should_update_freq(wg_policy, time) ||
+	     (flags & WALT_CPUFREQ_FRAME_LIMIT)) &&
 	    !(flags & WALT_CPUFREQ_CONTINUE)) {
 		next_f = waltgov_next_freq_shared(wg_cpu, time);
 
@@ -403,6 +421,42 @@ static void waltgov_update_freq(struct waltgov_callback *cb, u64 time,
 out:
 	raw_spin_unlock(&wg_policy->update_lock);
 }
+
+/**
+ * walt_set_frame_freq_limits - bound the frequency the governor may request
+ * @cpus: all CPUs of one cpufreq policy
+ * @min_khz: lowest request, 0 for no floor
+ * @max_khz: highest request, UINT_MAX for no ceiling
+ *
+ * Applied to the final request, after pl, hispeed and rtg boosts, and evaluated
+ * before returning. freq_qos limits and the governor's own rate limits still
+ * take precedence. Callable from any context that may take a runqueue lock;
+ * callers serialize updates per policy.
+ */
+void walt_set_frame_freq_limits(const struct cpumask *cpus,
+				unsigned int min_khz, unsigned int max_khz)
+{
+	unsigned long flags;
+	struct rq *rq;
+	int cpu;
+
+	for_each_cpu(cpu, cpus) {
+		struct waltgov_frame_limits *fl = &per_cpu(waltgov_frame_limits, cpu);
+
+		WRITE_ONCE(fl->min, min_khz);
+		WRITE_ONCE(fl->max, max_khz);
+	}
+
+	cpu = cpumask_first_and(cpus, cpu_online_mask);
+	if (cpu >= nr_cpu_ids)
+		return;
+
+	rq = cpu_rq(cpu);
+	raw_spin_lock_irqsave(&rq->lock, flags);
+	waltgov_run_callback(rq, WALT_CPUFREQ_FRAME_LIMIT);
+	raw_spin_unlock_irqrestore(&rq->lock, flags);
+}
+EXPORT_SYMBOL_GPL(walt_set_frame_freq_limits);
 
 static void waltgov_work(struct kthread_work *work)
 {

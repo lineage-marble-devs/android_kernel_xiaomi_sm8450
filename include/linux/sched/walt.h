@@ -158,6 +158,9 @@ extern void core_ctl_notifier_unregister(struct notifier_block *n);
 extern int core_ctl_set_boost(bool boost);
 extern int walt_pause_cpus(struct cpumask *cpus);
 extern int walt_resume_cpus(struct cpumask *cpus);
+extern void walt_set_frame_freq_limits(const struct cpumask *cpus,
+				       unsigned int min_khz,
+				       unsigned int max_khz);
 #else
 static inline int sched_lpm_disallowed_time(int cpu, u64 *timeout)
 {
@@ -185,6 +188,12 @@ static inline void set_wake_up_idle(bool wake_up_idle)
 static inline int core_ctl_set_boost(bool boost)
 {
 	return 0;
+}
+
+static inline void walt_set_frame_freq_limits(const struct cpumask *cpus,
+					      unsigned int min_khz,
+					      unsigned int max_khz)
+{
 }
 
 static inline void core_ctl_notifier_register(struct notifier_block *n)

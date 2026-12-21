@@ -22,3 +22,10 @@ sh_binary_host {
     src: ":gen-headers_install.sh",
     required: ["unifdef"],
 }
+
+genrule {
+    name: "feas_uapi",
+    srcs: ["include/uapi/linux/feas.h"],
+    out: ["linux/feas.h"],
+    cmd: "cp $(in) $(out)",
+}
